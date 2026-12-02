@@ -263,6 +263,9 @@ function loadData() {
       currentRecord = allRecords[0];
       renderAll(currentRecord);
       renderHistory();
+      // 先清掉上一次加载残留的警告（如刷新前还是昨天的数据），
+      // 否则数据更新后警告条仍显示旧日期，与排行榜内容矛盾。
+      document.getElementById('hintBox').style.display = 'none';
       var today = getTodayStr();
       if (currentRecord.date !== today) {
         showHint('⚠️ 最新数据为 ' + formatDate(currentRecord.date) + '，今日净值暂未更新（通常 20:00 后发布）');
