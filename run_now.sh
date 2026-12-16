@@ -59,7 +59,7 @@ while :; do
   # 非交易日 / 其他情况：如实回报，不重试
   if [ "$RC" != "2" ]; then
     # --wait 模式：网络类错误（SSL 握手超时、URLError 等）算临时故障，继续重抓
-    if [ "$WAIT" = "1" ] && echo "$OUT" | grep -qE "URLError|SSL|handshake|timed out|TimeoutError" && ! past_cutoff; then
+    if [ "$WAIT" = "1" ] && echo "$OUT" | grep -qE "URLError|SSL|handshake|timed out|TimeoutError|IncompleteRead|RemoteDisconnected|ConnectionResetError|ReadTimeout" && ! past_cutoff; then
       echo "$(date '+%H:%M:%S') 网络抖动（$RC），30 秒后重试（截止 21:45）"
       sleep 30
       continue

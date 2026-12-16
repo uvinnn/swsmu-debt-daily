@@ -12,6 +12,7 @@
       --red-dark: #B83333;
       --gold: #F5A623;
       --gold-light: #FFF8E7;
+      --green: #00A854;
       --gray: #666;
       --gray-light: #F5F5F5;
       --border: #E8E8E8;
@@ -184,7 +185,7 @@
     <div class="section-title">今日总收蛋</div>
     <div class="total-card">
       <div>
-        <div class="total-label">9只债基今日共收</div>
+        <div class="total-label" id="totalLabel">9只债基今日共收</div>
         <div style="font-size:11px;color:#bbb;margin-top:2px;">1bp = 1蛋</div>
       </div>
       <div class="total-eggs" id="totalEggs">-- <span>🥚</span></div>
@@ -292,6 +293,8 @@ function refresh() {
 
 function showEmpty() {
   document.getElementById('statusDate').textContent = '暂无数据';
+  var labelEl = document.getElementById('totalLabel');
+  if (labelEl) labelEl.textContent = '债基今日共收';
   document.getElementById('totalEggs').innerHTML = '-- <span>🥚</span>';
   document.getElementById('rankingList').innerHTML = '<div class="empty-hint">暂无数据</div>';
   document.getElementById('copyPreview').textContent = '暂无数据';
@@ -303,9 +306,19 @@ function renderAll(record) {
   document.getElementById('statusDate').textContent = formatDate(record.nav_date || record.date);
 
   var results = record.results;
+  // 净蛋数（含碎蛋）：收蛋为正、碎蛋为负，全碎蛋日不再显示 0
   var total = 0;
-  results.forEach(function(r) { if (r.eggs > 0) total += r.eggs; });
-  document.getElementById('totalEggs').innerHTML = total + ' <span>🥚</span>';
+  results.forEach(function(r) { total += r.eggs; });
+  var labelEl = document.getElementById('totalLabel');
+  if (labelEl) labelEl.textContent = results.length + '只债基今日' + (total < 0 ? '共碎' : '共收');
+  var totalEl = document.getElementById('totalEggs');
+  if (total < 0) {
+    totalEl.innerHTML = Math.abs(total) + ' <span>🥚</span>';
+    totalEl.style.color = 'var(--green)';
+  } else {
+    totalEl.innerHTML = total + ' <span>🥚</span>';
+    totalEl.style.color = '';
+  }
 
   // 排行榜
   document.getElementById('rankingList').innerHTML = results.map(function(r, i) {
