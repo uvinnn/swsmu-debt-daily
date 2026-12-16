@@ -51,6 +51,7 @@ TARGET_FUNDS = [
     ("011986", "申万菱信合利C", False, 6),
     ("005990", "安泰惠利C", False, 7),
 # 2026-09-04 起：应用户要求，安泰裕利C(019046) 不再播报，已从列表移除
+    ("019045", "安泰裕利A", False, 8),  # 2026-12-16 起：应用户要求新增播报
 ]
 
 # 天天基金 API
@@ -189,30 +190,42 @@ def fetch_fund_data():
 def fetch_latest_growth(code):
     """
     备用数据源：从天天基金「单只基金历史净值」接口取最新一日增长率。
-    用途：批量接口对部分产品（如暂停申购的 019046）不返回当日净值字段，
+    用途：批量接口对部分产品（如暂停申购的份额）不返回当日净值字段，
           直接用会误判成 0 蛋，这里兜底补齐。
     返回 (净值日期, 日增长率字符串)，取不到返回 (None, None)
+
+    注意：纯 JSON 与 JSONP(callback=cb) 两个 URL 变体在 CDN 上缓存版本可能不一致
+    （实测一个已刷新到当日、另一个还停在昨日），所以两个都查、取日期更新的那条。
     """
-    # 带 _=时间戳 防 CDN 缓存：净值刚公布时缓存可能还停在昨天，会误判"未出"
-    url = (f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}"
-           f"&pageIndex=1&pageSize=5&callback=cb&_={int(time.time() * 1000)}")
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Referer": "http://fund.eastmoney.com/",
-    })
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            txt = resp.read().decode("utf-8", "replace").strip()
-        if txt.startswith("cb("):
-            txt = txt[3:]
-        if txt.endswith(")"):
-            txt = txt[:-1]
-        lst = json.loads(txt)["Data"]["LSJZList"]
-        if lst:
-            return lst[0].get("FSRQ"), lst[0].get("JZZZL")
-    except Exception as e:
-        print(f"    备用接口异常: {e}")
-    return None, None
+    ts = int(time.time() * 1000)
+    variants = [
+        (f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}"
+         f"&pageIndex=1&pageSize=5&_={ts}", False),
+        (f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}"
+         f"&pageIndex=1&pageSize=5&callback=cb&_={ts}", True),
+    ]
+    best = (None, None)
+    for url, is_jsonp in variants:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Referer": "http://fund.eastmoney.com/",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                txt = resp.read().decode("utf-8", "replace").strip()
+            if is_jsonp:
+                if txt.startswith("cb("):
+                    txt = txt[3:]
+                if txt.endswith(")"):
+                    txt = txt[:-1]
+            lst = json.loads(txt)["Data"]["LSJZList"]
+            if lst:
+                cand = (lst[0].get("FSRQ"), lst[0].get("JZZZL"))
+                if best[0] is None or (cand[0] or "") > (best[0] or ""):
+                    best = cand
+        except Exception as e:
+            print(f"    备用接口异常({code} {'JSONP' if is_jsonp else 'JSON'}): {e}")
+    return best
 
 
 def parse_egg_count(growth_rate_str):
@@ -461,16 +474,43 @@ def update_egg_data(egg_results, nav_date, copy_text, no_nav=None):
     print(f"✅ egg-data.json 已更新（共 {len(records)} 条记录）")
 
 
+# ── A股休市日「权威日历」（来源：上证公告〔2025〕45号 / 国办发明电〔2025〕7号）──
+# 为什么要内置日历：第三方节假日 API（timor.tech）的 2026 年数据错乱，会把
+#   2026-09-28（周一，中秋假期后照常开市）误判成「中秋节」休市，
+# 导致整个交易日被静默跳过 —— 当晚钉钉不推、H5 无数据，且没有任何报错。
+# 对已收录的年份一律以本地权威日历为准，API 只作为未收录年份的兜底。
+# ⚠️ 每年 12 月交易所公布次年休市安排后，需要往这里补一行新年份的集合。
+A_SHARE_CLOSED_DAYS = {
+    "2026": {
+        "2026-01-01", "2026-01-02", "2026-01-03",                                # 元旦
+        "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19",
+        "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",                   # 春节
+        "2026-04-04", "2026-04-05", "2026-04-06",                                # 清明节
+        "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",     # 劳动节
+        "2026-06-19", "2026-06-20", "2026-06-21",                                # 端午节
+        "2026-09-25", "2026-09-26", "2026-09-27",                                # 中秋节
+        "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04",
+        "2026-10-05", "2026-10-06", "2026-10-07",                                # 国庆节
+    },
+}
+
+
 def is_trading_day(check_date):
     """
     判断是否为A股交易日。
     - 周六/周日直接返回 False
-    - 其余通过 timor.club 节假日 API 确认是否为节假日
+    - 已收录年份（见 A_SHARE_CLOSED_DAYS）按本地权威日历判断，不依赖第三方接口
+    - 未收录年份回退 timor.club 节假日 API
     - API 不可用时，回退到仅跳过周末（宁可多发不漏发）
     """
     # 先排除周末
     if check_date.weekday() >= 5:  # 5=周六, 6=周日
         return False
+
+    # 权威日历优先（2026 等已收录年份）
+    closed = A_SHARE_CLOSED_DAYS.get(str(check_date.year))
+    if closed is not None:
+        return check_date.strftime("%Y-%m-%d") not in closed
 
     # 查询节假日 API（timor.club，免费，无需 key）
     try:
@@ -540,6 +580,12 @@ def main():
         # 批量接口当日字段为空（常见于暂停申购产品）→ 用单只净值接口兜底补齐
         if not str(growth_rate).strip():
             f_date, f_rate = fetch_latest_growth(code)
+            # 数据源偶发闪断（同一只上一分钟有、这一分钟没有）→ 立刻复检一次，避免假"未出"
+            if not (f_date == latest_nav_date and str(f_rate).strip() not in ("", "None")):
+                time.sleep(2)
+                f_date2, f_rate2 = fetch_latest_growth(code)
+                if f_date2 == latest_nav_date and str(f_rate2).strip() not in ("", "None"):
+                    f_date, f_rate = f_date2, f_rate2
             if f_date == latest_nav_date and str(f_rate).strip() not in ("", "None"):
                 growth_rate = f_rate
                 print(f"    ↳ 批量接口无当日数据，备用接口补齐：{f_date} {f_rate}%")
@@ -593,7 +639,7 @@ def main():
         sys.exit(1)
     elif available < MIN_FUNDS_FOR_COPY:
         # 手动/对话模式：不管几只，都给出现有数据（宁早勿等），并明确标注
-        print(f"⚠️ 手动模式：仅 {available}/8 只有净值，先按现有数据出部分版"
+        print(f"⚠️ 手动模式：仅 {available}/{len(TARGET_FUNDS)} 只有净值，先按现有数据出部分版"
               f"（仅供预览，建议等齐再投放）")
 
     # 净值日期检查
